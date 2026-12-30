@@ -6,6 +6,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.util.Timer
+import kotlin.concurrent.schedule
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -26,21 +29,45 @@ data class Item(val url: String) {
 object Repo {
     private val limit = Semaphore(3) // no saturar el servidor
 
-    /** Lee un listado de carpeta. Guarda copia en el teléfono para abrir rápido. */
-    suspend fun list(c: Context, url: String, refresh: Boolean = false): List<Item> = withContext(Dispatchers.IO) {
-        val cache = File(c.cacheDir, "l" + url.hashCode())
-        val fresh = cache.exists() && System.currentTimeMillis() - cache.lastModified() < 12 * 3600_000L
-        val html = if (fresh && !refresh) cache.readText() else try {
-            limit.withPermit {
-                val con = URL(url).openConnection() as HttpURLConnection
-                con.connectTimeout = 15000
-                con.readTimeout = 30000
-                con.inputStream.bufferedReader().use { it.readText() }
-            }.also { cache.writeText(it) }
-        } catch (e: Exception) {
-            if (cache.exists()) cache.readText() else throw e
+    /** Lee un listado. Las carátulas van en cola (poster) para no retrasar lo que se abre. */
+    suspend fun list(c: Context, url: String, refresh: Boolean = false, poster: Boolean = false): List<Item> =
+        withContext(Dispatchers.IO) {
+            val cache = File(c.cacheDir, "l" + url.hashCode())
+            val fresh = cache.exists() && System.currentTimeMillis() - cache.lastModified() < 12 * 3600_000L
+            if (fresh && !refresh) return@withContext parse(url, cache.readText())
+            try {
+                val html = if (poster) limit.withPermit { get(url) } else get(url)
+                parse(url, html).also { if (it.isNotEmpty()) cache.writeText(html) }
+            } catch (e: Exception) {
+                if (cache.exists()) parse(url, cache.readText()) else throw e
+            }
         }
-        parse(url, html)
+
+    // Prueba https y, si falla, http. Ningún intento dura más de 25 segundos.
+    private fun get(url: String): String = try {
+        request(url)
+    } catch (e: Exception) {
+        try {
+            request(url.replaceFirst("https://", "http://"))
+        } catch (e2: Exception) {
+            throw IOException("https: ${e.javaClass.simpleName} ${e.message}\nhttp: ${e2.javaClass.simpleName} ${e2.message}")
+        }
+    }
+
+    private fun request(url: String): String {
+        val con = URL(url).openConnection() as HttpURLConnection
+        con.connectTimeout = 10000
+        con.readTimeout = 15000
+        con.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+        val guard = Timer()
+        guard.schedule(25000L) { con.disconnect() }
+        try {
+            if (con.responseCode != 200) throw IOException("El servidor respondió ${con.responseCode}")
+            return con.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            guard.cancel()
+            con.disconnect()
+        }
     }
 
     // Solo acepta enlaces que están dentro de la carpeta actual

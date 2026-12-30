@@ -82,19 +82,20 @@ fun Home(open: (Item) -> Unit) = LazyColumn {
     items(ROWS) { (name, path) ->
         val c = LocalContext.current
         var list by remember { mutableStateOf<List<Item>?>(null) }
-        var error by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
         var retry by remember { mutableIntStateOf(0) }
         LaunchedEffect(retry) {
-            error = false
+            error = null
             runCatching { Repo.list(c, BASE + path, retry > 0) }
                 .onSuccess { l -> list = l.filter { it.folder || it.video } }
-                .onFailure { error = true }
+                .onFailure { error = it.message }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text(name, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             TextButton({ open(Item(BASE + path)) }) { Text("Ver todo") }
         }
-        if (error) TextButton({ retry++ }) { Text("Sin conexión. Reintentar") }
+        error?.let { TextButton({ retry++ }) { Text("Sin conexión. Toca para reintentar\n$it") } }
+        if (list == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
         LazyRow(
             Modifier.height(190.dp), contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -111,7 +112,7 @@ fun Card(item: Item, m: Modifier, open: (Item) -> Unit) {
     val c = LocalContext.current
     var poster by remember(item.url) { mutableStateOf<String?>(null) }
     LaunchedEffect(item.url) {
-        if (item.folder) poster = runCatching { Repo.list(c, item.url).firstOrNull { it.image }?.url }.getOrNull()
+        if (item.folder) poster = runCatching { Repo.list(c, item.url, poster = true).firstOrNull { it.image }?.url }.getOrNull()
     }
     Box(
         m.height(180.dp).clip(RoundedCornerShape(8.dp))
@@ -140,7 +141,10 @@ fun Folder(dir: Item, open: (Item) -> Unit, play: (Item, Item?) -> Unit) {
     if (all == null) {
         Box(Modifier.fillMaxSize(), Alignment.Center) {
             if (error == null) CircularProgressIndicator()
-            else Button({ retry++ }) { Text("No se pudo abrir. Reintentar") }
+            else Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("No se pudo abrir:\n$error")
+                Button({ retry++ }) { Text("Reintentar") }
+            }
         }
         return
     }
